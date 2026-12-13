@@ -4,6 +4,8 @@
 
 ### img
 
+> `Formula/img.rb` is published automatically once `img` cuts its first stable release on BecomeOPC.
+
 ```sh
 brew install becomeopc/tap/img
 img version

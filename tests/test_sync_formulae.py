@@ -266,7 +266,6 @@ class SyncFormulaeTests(unittest.TestCase):
         self.assertIn(f'sha256 "{"4" * 64}"', img_rb)
         self.assertNotIn("img-desktop", img_rb)
         self.assertNotIn("windows", img_rb)
-        self.assert_valid_ruby(self.formula_dir / "img.rb")
 
         tp_rb = (self.formula_dir / "trendpublish.rb").read_text(encoding="utf-8")
         self.assertIn('version "4.0.0-beta.5"', tp_rb)
@@ -275,13 +274,14 @@ class SyncFormulaeTests(unittest.TestCase):
             tp_rb,
         )
         self.assertIn(f'sha256 "{"e" * 64}"', tp_rb)
-        self.assert_valid_ruby(self.formula_dir / "trendpublish.rb")
-        self.assert_valid_ruby(self.formula_dir / "memvault.rb")
 
         self.assertEqual(
             sf.format_commit_message(results),
             "chore(formula): update img to 0.5.0, trendpublish to 4.0.0-beta.5",
         )
+        self.assert_valid_ruby(self.formula_dir / "img.rb")
+        self.assert_valid_ruby(self.formula_dir / "trendpublish.rb")
+        self.assert_valid_ruby(self.formula_dir / "memvault.rb")
 
     def test_trendpublish_falls_back_to_stable_only_on_404(self):
         server, base = start_mock_server(
@@ -558,6 +558,179 @@ class SyncFormulaeTests(unittest.TestCase):
             sf.validate_https_url("https://downloads.becomeopc.com/img.tar.gz#frag", "test")
         with self.assertRaises(sf.SyncError):
             sf.validate_version('1.0.0"; system("id") #', "test")
+        with self.assertRaises(sf.SyncError):
+            sf.validate_https_url(
+                "https://downloads.becomeopc.com:8443/img.tar.gz",
+                "test",
+                allowed_hosts=sf.PLATFORM_CDN_ALLOWED_HOSTS,
+            )
+        with self.assertRaises(sf.SyncError):
+            sf.validate_https_url(
+                "https://downloads.becomeopc.com/\u202eimg.tar.gz",
+                "test",
+                allowed_hosts=sf.PLATFORM_CDN_ALLOWED_HOSTS,
+            )
+        with self.assertRaises(sf.SyncError):
+            sf.verify_url_matches_filename(
+                "https://downloads.becomeopc.com/img/v0.5.0/other.tar.gz",
+                "img_darwin_arm64.tar.gz",
+                "test",
+            )
+
+    def test_strict_redirect_handler_rejects_downgrade_and_host_escape(self):
+        handler = sf._StrictRedirectHandler(
+            initial_scheme="https",
+            initial_netloc="github.com",
+            allowed_hosts=sf.GITHUB_RELEASE_ALLOWED_HOSTS,
+        )
+        req = sf.urllib.request.Request(
+            "https://github.com/liyown/memvault/releases/download/v0.1.0/SHA256SUMS",
+            headers={"Authorization": "Bearer secret-token"},
+        )
+        # Allowlisted cross-host HTTPS redirect succeeds and strips Authorization
+        redirected = handler.redirect_request(
+            req,
+            None,
+            302,
+            "Found",
+            {},
+            "https://objects.githubusercontent.com/some/blob",
+        )
+        self.assertIsNotNone(redirected)
+        self.assertNotIn("Authorization", redirected.headers)
+        self.assertNotIn("Authorization", redirected.unredirected_hdrs)
+
+        # HTTPS -> HTTP downgrade rejected
+        with self.assertRaises(sf.SyncError):
+            handler.redirect_request(
+                req,
+                None,
+                302,
+                "Found",
+                {},
+                "http://objects.githubusercontent.com/some/blob",
+            )
+
+        # Off-allowlist host rejected
+        with self.assertRaises(sf.SyncError):
+            handler.redirect_request(
+                req,
+                None,
+                302,
+                "Found",
+                {},
+                "https://evil.example/SHA256SUMS",
+            )
+
+    def test_img_excludes_tauri_updater_tarballs_and_rejects_partial_macos(self):
+        with_updater = {
+            **IMG_LATEST_FIXTURE,
+            "artifacts": [
+                *IMG_LATEST_FIXTURE["artifacts"],
+                {
+                    "filename": "img_0.5.0_aarch64.app.tar.gz",
+                    "role": "binary",
+                    "os": "darwin",
+                    "arch": "arm64",
+                    "format": "tar.gz",
+                    "sha256": "7" * 64,
+                    "cdn_url": "https://downloads.becomeopc.com/img/v0.5.0/img_0.5.0_aarch64.app.tar.gz",
+                },
+                {
+                    "filename": "img_0.5.0_amd64.AppImage.tar.gz",
+                    "role": "binary",
+                    "os": "linux",
+                    "arch": "amd64",
+                    "format": "tar.gz",
+                    "sha256": "8" * 64,
+                    "cdn_url": "https://downloads.becomeopc.com/img/v0.5.0/img_0.5.0_amd64.AppImage.tar.gz",
+                },
+            ],
+        }
+        version, targets = sf.select_img_cli_targets(with_updater)
+        self.assertEqual(version, "0.5.0")
+        self.assertEqual(
+            targets[("darwin", "arm64")][0],
+            "https://downloads.becomeopc.com/img/v0.5.0/img_darwin_arm64.tar.gz",
+        )
+        self.assertEqual(
+            targets[("linux", "amd64")][0],
+            "https://downloads.becomeopc.com/img/v0.5.0/img_linux_amd64.tar.gz",
+        )
+
+        # Missing darwin/amd64 must fail loudly rather than dropping Intel macOS
+        partial = {
+            **IMG_LATEST_FIXTURE,
+            "artifacts": [
+                a for a in IMG_LATEST_FIXTURE["artifacts"] if a["filename"] != "img_darwin_amd64.tar.gz"
+            ],
+        }
+        with self.assertRaises(sf.SyncError) as ctx:
+            sf.select_img_cli_targets(partial)
+        self.assertIn("incomplete macOS CLI targets", str(ctx.exception))
+
+    def test_apply_is_atomic_across_products_and_readonly_does_not_mkdir(self):
+        # Partial failure: img succeeds, trendpublish returns 500 -> Formula/img.rb must NOT be created
+        server, base = start_mock_server(
+            {
+                "/products/img/latest": (200, json_bytes(IMG_LATEST_FIXTURE)),
+                "/products/trendpublish/latest?channel=next": (500, b"boom"),
+            }
+        )
+        try:
+            with self.assertRaises(sf.SyncError):
+                sf.sync_formulae(
+                    formula_dir=self.formula_dir,
+                    mode="apply",
+                    products=["img", "trendpublish"],
+                    api_base=base,
+                )
+            self.assertFalse((self.formula_dir / "img.rb").exists())
+        finally:
+            server.shutdown()
+            server.server_close()
+
+        # Read-only modes must not create nonexistent formula directories
+        missing_dir = self.tmpdir / "NonExistentFormulaDir"
+        server2, base2 = start_mock_server({})
+        try:
+            self.assertEqual(
+                sf.main(["--check", "--only", "img", "--api-base", base2, "--formula-dir", str(missing_dir)]),
+                0,
+            )
+            self.assertFalse(missing_dir.exists())
+            self.assertEqual(
+                sf.main(["--dry-run", "--only", "img", "--api-base", base2, "--formula-dir", str(missing_dir)]),
+                0,
+            )
+            self.assertFalse(missing_dir.exists())
+        finally:
+            server2.shutdown()
+            server2.server_close()
+
+    def test_trendpublish_ambiguous_tarballs_and_cli_only_validation(self):
+        ambiguous = {
+            **TRENDPUBLISH_NEXT_FIXTURE,
+            "artifacts": [
+                *TRENDPUBLISH_NEXT_FIXTURE["artifacts"],
+                {
+                    "filename": "trendpublish-helper-4.0.0-beta.5.tgz",
+                    "role": "binary",
+                    "format": "tgz",
+                    "sha256": "9" * 64,
+                    "cdn_url": "https://downloads.becomeopc.com/trendpublish/v4.0.0-beta.5/trendpublish-helper-4.0.0-beta.5.tgz",
+                },
+            ],
+        }
+        with self.assertRaises(sf.SyncError) as ctx:
+            sf.select_trendpublish_bundle(ambiguous)
+        self.assertIn("ambiguous bundle artifacts", str(ctx.exception))
+
+        self.assertEqual(sf.main(["--check", "--only", ""]), 2)
+        self.assertEqual(sf.main(["--check", "--only", "   ,  "]), 2)
+
+        parsed = sf.parse_sha256sums(f"{'a' * 64} *./memvault_0.2.0_darwin_arm64.tar.gz\n")
+        self.assertEqual(parsed["memvault_0.2.0_darwin_arm64.tar.gz"], "a" * 64)
 
 
 if __name__ == "__main__":
