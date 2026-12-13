@@ -182,6 +182,146 @@ MEMVAULT_V010_FIXTURE = {
     ],
 }
 
+SHIMA_LATEST_FIXTURE = {
+    "product": {
+        "slug": "shima",
+        "name": "Shima",
+        "description": "Menu-bar OTP and login-link extractor for macOS and Windows.",
+        "default_channel": "stable",
+    },
+    "release": {
+        "version": "0.4.1",
+        "channel": "stable",
+        "published_at": "2026-12-09T06:43:51.081Z",
+    },
+    "artifacts": [
+        {
+            "filename": "Shima-macos-universal.dmg",
+            "role": "binary",
+            "os": "darwin",
+            "arch": "universal",
+            "format": "dmg",
+            "sha256": "1" * 64,
+            "cdn_url": "https://downloads.becomeopc.com/shima/v0.4.1/Shima-macos-universal.dmg",
+        },
+        {
+            "filename": "Shima-macos-universal.zip",
+            "role": "binary",
+            "os": "darwin",
+            "arch": "universal",
+            "format": "zip",
+            "sha256": "2" * 64,
+            "cdn_url": "https://downloads.becomeopc.com/shima/v0.4.1/Shima-macos-universal.zip",
+        },
+        {
+            "filename": "Shima-windows-amd64.zip",
+            "role": "binary",
+            "os": "windows",
+            "arch": "amd64",
+            "format": "zip",
+            "sha256": "3" * 64,
+            "cdn_url": "https://downloads.becomeopc.com/shima/v0.4.1/Shima-windows-amd64.zip",
+        },
+        {
+            "filename": "update.json",
+            "role": "pointer",
+            "os": None,
+            "arch": None,
+            "format": "json",
+            "sha256": "4" * 64,
+            "cdn_url": "https://downloads.becomeopc.com/shima/v0.4.1/update.json",
+        },
+    ],
+}
+
+IMG_DESKTOP_LATEST_FIXTURE = {
+    "product": {
+        "slug": "img",
+        "name": "Img",
+        "description": "Native image workspace for macOS, Windows and Linux.",
+        "default_channel": "stable",
+    },
+    "release": {
+        "version": "0.5.1",
+        "channel": "stable",
+        "published_at": "2026-12-13T10:04:09.099Z",
+    },
+    "artifacts": [
+        {
+            "filename": "img-desktop_0.5.1_macos_arm64.dmg",
+            "role": "binary",
+            "os": "darwin",
+            "arch": "arm64",
+            "format": "dmg",
+            "sha256": "a" * 64,
+            "cdn_url": "https://downloads.becomeopc.com/img/v0.5.1/img-desktop_0.5.1_macos_arm64.dmg",
+        },
+        {
+            "filename": "img-desktop_0.5.1_macos_arm64.zip",
+            "role": "binary",
+            "os": "darwin",
+            "arch": "arm64",
+            "format": "zip",
+            "sha256": "b" * 64,
+            "cdn_url": "https://downloads.becomeopc.com/img/v0.5.1/img-desktop_0.5.1_macos_arm64.zip",
+        },
+        {
+            "filename": "img-desktop_0.5.1_macos_arm64.zip.sha256",
+            "role": "binary",
+            "os": "darwin",
+            "arch": "arm64",
+            "format": "sha256",
+            "sha256": "c" * 64,
+            "cdn_url": "https://downloads.becomeopc.com/img/v0.5.1/img-desktop_0.5.1_macos_arm64.zip.sha256",
+        },
+        {
+            "filename": "img-desktop_0.5.1_macos_x86_64.dmg",
+            "role": "binary",
+            "os": "darwin",
+            "arch": "amd64",
+            "format": "dmg",
+            "sha256": "d" * 64,
+            "cdn_url": "https://downloads.becomeopc.com/img/v0.5.1/img-desktop_0.5.1_macos_x86_64.dmg",
+        },
+        {
+            "filename": "img-desktop_0.5.1_macos_x86_64.zip",
+            "role": "binary",
+            "os": "darwin",
+            "arch": "amd64",
+            "format": "zip",
+            "sha256": "e" * 64,
+            "cdn_url": "https://downloads.becomeopc.com/img/v0.5.1/img-desktop_0.5.1_macos_x86_64.zip",
+        },
+        {
+            "filename": "img-desktop_0.5.1_windows_x86_64.zip",
+            "role": "binary",
+            "os": "windows",
+            "arch": "amd64",
+            "format": "zip",
+            "sha256": "f" * 64,
+            "cdn_url": "https://downloads.becomeopc.com/img/v0.5.1/img-desktop_0.5.1_windows_x86_64.zip",
+        },
+        {
+            "filename": "img_darwin_arm64.tar.gz",
+            "role": "binary",
+            "os": "darwin",
+            "arch": "arm64",
+            "format": "tar.gz",
+            "sha256": "1" * 64,
+            "cdn_url": "https://downloads.becomeopc.com/img/v0.5.1/img_darwin_arm64.tar.gz",
+        },
+        {
+            "filename": "img_darwin_amd64.tar.gz",
+            "role": "binary",
+            "os": "darwin",
+            "arch": "amd64",
+            "format": "tar.gz",
+            "sha256": "2" * 64,
+            "cdn_url": "https://downloads.becomeopc.com/img/v0.5.1/img_darwin_amd64.tar.gz",
+        },
+    ],
+}
+
 
 def start_mock_server(routes: dict[str, tuple[int, bytes]]):
     class Handler(BaseHTTPRequestHandler):
@@ -212,7 +352,10 @@ class SyncFormulaeTests(unittest.TestCase):
     def setUp(self):
         self.tmpdir = Path(tempfile.mkdtemp(prefix="tap-test-"))
         self.formula_dir = self.tmpdir / "Formula"
+        self.cask_dir = self.tmpdir / "Casks"
         shutil.copytree(REPO_ROOT / "Formula", self.formula_dir)
+        # Keep unit tests hermetic even after Formula/img.rb is published on main.
+        (self.formula_dir / "img.rb").unlink(missing_ok=True)
 
     def tearDown(self):
         shutil.rmtree(self.tmpdir, ignore_errors=True)
@@ -731,6 +874,217 @@ class SyncFormulaeTests(unittest.TestCase):
 
         parsed = sf.parse_sha256sums(f"{'a' * 64} *./memvault_0.2.0_darwin_arm64.tar.gz\n")
         self.assertEqual(parsed["memvault_0.2.0_darwin_arm64.tar.gz"], "a" * 64)
+
+    def test_shima_and_img_cask_generation_prefers_zip_and_validates_ruby(self):
+        server, base = start_mock_server(
+            {
+                "/products/shima/latest": (200, json_bytes(SHIMA_LATEST_FIXTURE)),
+                "/products/img/latest": (200, json_bytes(IMG_DESKTOP_LATEST_FIXTURE)),
+            }
+        )
+        try:
+            results = sf.sync_formulae(
+                formula_dir=self.formula_dir,
+                cask_dir=self.cask_dir,
+                mode="apply",
+                products=["img-cask", "shima"],
+                api_base=base,
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+
+        by_product = {r.product: r for r in results}
+        self.assertEqual(by_product["img-cask"].status, "created")
+        self.assertEqual(by_product["img-cask"].kind, "cask")
+        self.assertEqual(by_product["img-cask"].version, "0.5.1")
+        self.assertEqual(by_product["shima"].status, "created")
+        self.assertEqual(by_product["shima"].kind, "cask")
+        self.assertEqual(by_product["shima"].version, "0.4.1")
+
+        shima_rb = (self.cask_dir / "shima.rb").read_text(encoding="utf-8")
+        self.assertIn('cask "shima" do', shima_rb)
+        self.assertIn('version "0.4.1"', shima_rb)
+        self.assertIn(f'sha256 "{"2" * 64}"', shima_rb)
+        self.assertIn('url "https://downloads.becomeopc.com/shima/v#{version}/Shima-macos-universal.zip"', shima_rb)
+        self.assertIn("auto_updates true", shima_rb)
+        self.assertIn("depends_on macos: :ventura", shima_rb)
+        self.assertIn('app "Shima.app"', shima_rb)
+        self.assertIn('uninstall launchctl: "dev.liyown.shima",', shima_rb)
+        self.assertIn('quit:      "dev.liyown.shima"', shima_rb)
+        self.assertIn('"~/Library/Application Support/shima",', shima_rb)
+
+        img_cask_rb = (self.cask_dir / "img.rb").read_text(encoding="utf-8")
+        self.assertIn('cask "img" do', img_cask_rb)
+        self.assertIn('arch arm: "arm64", intel: "x86_64"', img_cask_rb)
+        self.assertIn('version "0.5.1"', img_cask_rb)
+        self.assertIn(f'sha256 arm:   "{"b" * 64}",', img_cask_rb)
+        self.assertIn(f'intel: "{"e" * 64}"', img_cask_rb)
+        self.assertIn(
+            'url "https://downloads.becomeopc.com/img/v#{version}/img-desktop_#{version}_macos_#{arch}.zip"',
+            img_cask_rb,
+        )
+        self.assertIn("auto_updates true", img_cask_rb)
+        self.assertIn("depends_on macos: :ventura", img_cask_rb)
+        self.assertIn('app "Img.app"', img_cask_rb)
+        self.assertIn('uninstall quit: "dev.img.desktop"', img_cask_rb)
+        self.assertIn('"~/Library/Application Support/aperture",', img_cask_rb)
+
+        self.assertEqual(
+            sf.format_commit_message(results),
+            "chore(cask): update img to 0.5.1, shima to 0.4.1",
+        )
+        self.assert_valid_ruby(self.cask_dir / "shima.rb")
+        self.assert_valid_ruby(self.cask_dir / "img.rb")
+
+    def test_cask_dmg_fallback_and_mixed_commit_message_and_drift_check(self):
+        shima_dmg_only = {
+            **SHIMA_LATEST_FIXTURE,
+            "artifacts": [a for a in SHIMA_LATEST_FIXTURE["artifacts"] if not a["filename"].endswith(".zip")],
+        }
+        server, base = start_mock_server(
+            {
+                "/products/shima/latest": (200, json_bytes(shima_dmg_only)),
+                "/products/img/latest": (200, json_bytes(IMG_DESKTOP_LATEST_FIXTURE)),
+            }
+        )
+        try:
+            # --check fails before Casks/ exists and does not create Casks/
+            rc_check_missing = sf.main(
+                [
+                    "--check",
+                    "--only",
+                    "img,img-cask,shima",
+                    "--api-base",
+                    base,
+                    "--formula-dir",
+                    str(self.formula_dir),
+                    "--cask-dir",
+                    str(self.cask_dir),
+                ]
+            )
+            self.assertEqual(rc_check_missing, 1)
+            self.assertFalse(self.cask_dir.exists())
+
+            results = sf.sync_formulae(
+                formula_dir=self.formula_dir,
+                cask_dir=self.cask_dir,
+                mode="apply",
+                products=["img", "img-cask", "shima"],
+                api_base=base,
+            )
+            self.assertEqual(
+                sf.format_commit_message(results),
+                "chore(tap): update img to 0.5.1, img cask to 0.5.1, shima cask to 0.4.1",
+            )
+            shima_rb = (self.cask_dir / "shima.rb").read_text(encoding="utf-8")
+            self.assertIn("Shima-macos-universal.dmg", shima_rb)
+            self.assertIn(f'sha256 "{"1" * 64}"', shima_rb)
+            self.assert_valid_ruby(self.cask_dir / "shima.rb")
+
+            # After --apply, --check passes green
+            rc_check_ok = sf.main(
+                [
+                    "--check",
+                    "--only",
+                    "img,img-cask,shima",
+                    "--api-base",
+                    base,
+                    "--formula-dir",
+                    str(self.formula_dir),
+                    "--cask-dir",
+                    str(self.cask_dir),
+                ]
+            )
+            self.assertEqual(rc_check_ok, 0)
+
+            # Tampering cask sha256 triggers drift
+            cask_path = self.cask_dir / "img.rb"
+            cask_path.write_text(cask_path.read_text(encoding="utf-8").replace("b" * 64, "0" * 64), encoding="utf-8")
+            rc_check_drift = sf.main(
+                [
+                    "--check",
+                    "--only",
+                    "img-cask",
+                    "--api-base",
+                    base,
+                    "--formula-dir",
+                    str(self.formula_dir),
+                    "--cask-dir",
+                    str(self.cask_dir),
+                ]
+            )
+            self.assertEqual(rc_check_drift, 1)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_cask_error_cases_and_atomic_rollback(self):
+        # Missing intel desktop artifact fails loudly
+        partial_img = {
+            **IMG_DESKTOP_LATEST_FIXTURE,
+            "artifacts": [a for a in IMG_DESKTOP_LATEST_FIXTURE["artifacts"] if "x86_64" not in a["filename"]],
+        }
+        with self.assertRaises(sf.SyncError) as ctx:
+            sf.select_macos_cask_targets(partial_img, product_label="img-cask", require_desktop_marker=True)
+        self.assertIn("incomplete macOS cask targets", str(ctx.exception))
+
+        # 404 skips cleanly without creating Casks/
+        server404, base404 = start_mock_server({})
+        try:
+            rc = sf.main(
+                [
+                    "--apply",
+                    "--only",
+                    "img-cask,shima",
+                    "--api-base",
+                    base404,
+                    "--formula-dir",
+                    str(self.formula_dir),
+                    "--cask-dir",
+                    str(self.cask_dir),
+                ]
+            )
+            self.assertEqual(rc, 0)
+            self.assertFalse(self.cask_dir.exists())
+        finally:
+            server404.shutdown()
+            server404.server_close()
+
+        # Partial failure: img-cask succeeds, shima 500 -> Casks/img.rb must NOT be created
+        server500, base500 = start_mock_server(
+            {
+                "/products/img/latest": (200, json_bytes(IMG_DESKTOP_LATEST_FIXTURE)),
+                "/products/shima/latest": (500, b"boom"),
+            }
+        )
+        try:
+            with self.assertRaises(sf.SyncError):
+                sf.sync_formulae(
+                    formula_dir=self.formula_dir,
+                    cask_dir=self.cask_dir,
+                    mode="apply",
+                    products=["img-cask", "shima"],
+                    api_base=base500,
+                )
+            self.assertFalse((self.cask_dir / "img.rb").exists())
+        finally:
+            server500.shutdown()
+            server500.server_close()
+
+        # Non-matching URL shapes fall back to on_arm / on_intel blocks cleanly
+        rendered = sf.render_img_cask(
+            "0.5.1",
+            {
+                "arm64": ("https://downloads.becomeopc.com/img/v0.5.1/apple-silicon/img-desktop.zip", "b" * 64),
+                "amd64": ("https://downloads.becomeopc.com/img/v0.5.1/intel-x64/img-desktop.dmg", "e" * 64),
+            },
+        )
+        self.assertIn("on_arm do", rendered)
+        self.assertIn("on_intel do", rendered)
+        tmp_rb = self.tmpdir / "fallback_img.rb"
+        tmp_rb.write_text(rendered, encoding="utf-8")
+        self.assert_valid_ruby(tmp_rb)
 
 
 if __name__ == "__main__":

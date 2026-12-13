@@ -13,9 +13,9 @@ on:
         default: false
         type: boolean
       products:
-        description: "Comma-separated products to sync (default: img,trendpublish,memvault)"
+        description: "Comma-separated products to sync (default: img,trendpublish,memvault,img-cask,shima)"
         required: false
-        default: "img,trendpublish,memvault"
+        default: "img,trendpublish,memvault,img-cask,shima"
         type: string
 
 permissions:
@@ -41,10 +41,10 @@ jobs:
       - name: Run sync script unit tests
         run: python3 -m unittest discover -s tests -v
 
-      - name: Sync formulae from BecomeOPC release registry & GitHub Releases
+      - name: Sync formulae and casks from BecomeOPC release registry & GitHub Releases
         env:
           DRY_RUN: ${{ inputs.dry_run || false }}
-          PRODUCTS: ${{ inputs.products || 'img,trendpublish,memvault' }}
+          PRODUCTS: ${{ inputs.products || 'img,trendpublish,memvault,img-cask,shima' }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
@@ -57,30 +57,34 @@ jobs:
             --only "$PRODUCTS" \
             --commit-message-out "${RUNNER_TEMP}/tap-commit-msg.txt"
 
-      - name: Validate Ruby syntax of all formulae
+      - name: Validate Ruby syntax of all formulae and casks
         run: |
           set -euo pipefail
           shopt -s nullglob
-          for f in Formula/*.rb; do
+          for f in Formula/*.rb Casks/*.rb; do
             ruby -c "$f"
           done
 
-      - name: Commit and push updated formulae
+      - name: Commit and push updated formulae and casks
         if: ${{ inputs.dry_run != true && github.ref == 'refs/heads/main' }}
         run: |
           set -euo pipefail
-          if git diff --quiet -- Formula/ && [ -z "$(git ls-files --others --exclude-standard -- Formula/)" ]; then
-            echo "No formula changes detected; skipping commit."
+          PATHS=(Formula)
+          if [ -d Casks ]; then
+            PATHS+=(Casks)
+          fi
+          if git diff --quiet -- "${PATHS[@]}" && [ -z "$(git ls-files --others --exclude-standard -- "${PATHS[@]}")" ]; then
+            echo "No formula or cask changes detected; skipping commit."
             exit 0
           fi
 
           COMMIT_MSG="$(cat "${RUNNER_TEMP}/tap-commit-msg.txt" 2>/dev/null || true)"
           if [ -z "$COMMIT_MSG" ]; then
-            COMMIT_MSG="chore(formula): sync formulae from release metadata"
+            COMMIT_MSG="chore(tap): sync formulae and casks from release metadata"
           fi
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add Formula/
+          git add -- "${PATHS[@]}"
           git commit -m "$COMMIT_MSG"
           git push origin "HEAD:refs/heads/main"
