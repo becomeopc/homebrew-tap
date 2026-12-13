@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
-"""Synchronize and drift-check BecomeOPC Homebrew formulae from release metadata.
+"""Synchronize and drift-check BecomeOPC Homebrew formulae and casks from release metadata.
 
 Sources:
-- `img`: BecomeOPC public release API (`GET /products/img/latest`, stable channel).
+- `img`: BecomeOPC public release API (`GET /products/img/latest`, stable channel) -> `Formula/img.rb`.
 - `trendpublish`: BecomeOPC public release API (`GET /products/trendpublish/latest?channel=next`,
-  falling back to `GET /products/trendpublish/latest` ONLY on HTTP 404).
+  falling back to `GET /products/trendpublish/latest` ONLY on HTTP 404) -> `Formula/trendpublish.rb`.
 - `memvault`: GitHub Releases API (`GET /repos/liyown/memvault/releases/latest`), using
-  per-asset `digest` with `SHA256SUMS` fallback (zero cross-repo deploy keys).
+  per-asset `digest` with `SHA256SUMS` fallback (zero cross-repo deploy keys) -> `Formula/memvault.rb`.
+- `img-cask`: BecomeOPC public release API (`GET /products/img/latest`, stable channel) -> `Casks/img.rb`.
+- `shima`: BecomeOPC public release API (`GET /products/shima/latest`, stable channel) -> `Casks/shima.rb`.
 
 Behavior when upstream has no published release (HTTP 404):
-- Skips the product cleanly, preserves any existing formula untouched, never writes a
-  placeholder or broken formula, logs the skip reason, and does not fail the run.
+- Skips the product cleanly, preserves any existing formula/cask untouched, never writes a
+  placeholder or broken file, logs the skip reason, and does not fail the run.
 """
 
 from __future__ import annotations
@@ -33,7 +35,37 @@ from typing import Any, Callable
 DEFAULT_API_BASE = "https://becomeopc.com/api/v1/releases/public"
 DEFAULT_GITHUB_API_BASE = "https://api.github.com"
 DEFAULT_MEMVAULT_REPO = "liyown/memvault"
-ALL_PRODUCTS = ("img", "trendpublish", "memvault")
+ALL_PRODUCTS = ("img", "trendpublish", "memvault", "img-cask", "shima")
+CASK_TOKENS: dict[str, str] = {
+    "img-cask": "img",
+    "shima": "shima",
+}
+ARCH_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]+\Z")
+CASK_ARCHIVE_EXTS: tuple[tuple[str, int], ...] = (
+    (".zip", 0),
+    (".dmg", 1),
+)
+CASK_EXCLUDED_EXTS = (
+    ".sha256",
+    ".sha512",
+    ".sig",
+    ".asc",
+    ".txt",
+    ".json",
+    ".appinstaller",
+    ".app.tar.gz",
+    ".appimage.tar.gz",
+    ".tar.gz",
+    ".tgz",
+    ".exe",
+    ".msi",
+    ".msix",
+    ".msixbundle",
+    ".deb",
+    ".rpm",
+    ".appimage",
+    ".pkg",
+)
 
 MAX_REDIRECTS = 5
 MAX_RESPONSE_BYTES = 10 * 1024 * 1024  # 10 MiB
@@ -103,6 +135,7 @@ class ProductSyncResult:
     formula_path: str = ""
     reason: str = ""
     diff: str = ""
+    kind: str = "formula"  # "formula" | "cask"
 
 
 HttpFetcher = Callable[[str, dict[str, str]], HttpResult]
@@ -780,6 +813,318 @@ def fetch_memvault_formula(
     return version, "github-release", render_memvault_formula(version, targets), ""
 
 
+# ------------------------------------------------------------------------ casks
+
+
+def _cask_archive_rank(lower_filename: str) -> int | None:
+    if any(lower_filename.endswith(ext) for ext in CASK_EXCLUDED_EXTS):
+        return None
+    for ext, rank in CASK_ARCHIVE_EXTS:
+        if lower_filename.endswith(ext):
+            return rank
+    return None
+
+
+def select_macos_cask_targets(
+    payload: dict[str, Any],
+    *,
+    product_label: str,
+    require_desktop_marker: bool = False,
+) -> tuple[str, dict[str, tuple[str, str]]]:
+    release = payload.get("release")
+    if not isinstance(release, dict):
+        raise SyncError(f"{product_label}: payload missing release object")
+    version = validate_version(release.get("version"), product_label)
+
+    artifacts = payload.get("artifacts")
+    if not isinstance(artifacts, list):
+        raise SyncError(f"{product_label}: payload missing artifacts list")
+
+    # Map arch -> rank -> (filename, cdn_url, sha256)
+    candidates_by_arch: dict[str, dict[int, tuple[str, str, str]]] = {}
+    for art in artifacts:
+        if not isinstance(art, dict):
+            continue
+        if art.get("role") == "pointer":
+            continue
+        filename = str(art.get("filename") or "").strip()
+        lower = filename.lower()
+        if not filename or lower.startswith("checksum"):
+            continue
+        rank = _cask_archive_rank(lower)
+        if rank is None:
+            continue
+        if require_desktop_marker and not re.search(r"(?:^|[-_.])(desktop|gui)(?:[-_.]|$)", lower):
+            continue
+
+        os_name = normalize_os(art.get("os"), filename)
+        arch = normalize_arch(art.get("arch"), filename)
+        if os_name != "darwin" or arch not in ("arm64", "amd64", "universal"):
+            continue
+
+        cdn_url = validate_https_url(
+            art.get("cdn_url"),
+            f"{product_label} ({filename})",
+            allowed_hosts=PLATFORM_CDN_ALLOWED_HOSTS,
+        )
+        verify_url_matches_filename(cdn_url, filename, f"{product_label} ({filename})")
+        sha256 = validate_sha256(art.get("sha256"), f"{product_label} ({filename})")
+
+        arch_ranks = candidates_by_arch.setdefault(arch, {})
+        if rank in arch_ranks:
+            existing_name = arch_ranks[rank][0]
+            raise SyncError(
+                f"{product_label}: duplicate macOS cask artifact for arch {arch} at rank {rank}: "
+                f"{existing_name}, {filename}"
+            )
+        arch_ranks[rank] = (filename, cdn_url, sha256)
+
+    if not candidates_by_arch:
+        raise SyncError(f"{product_label} v{version}: no matching macOS desktop archive (.zip/.dmg) found")
+
+    has_universal = "universal" in candidates_by_arch
+    has_arm = "arm64" in candidates_by_arch
+    has_intel = "amd64" in candidates_by_arch
+    if has_universal and (has_arm or has_intel):
+        raise SyncError(
+            f"{product_label} v{version}: ambiguous macOS cask targets (both universal and arch-specific present)"
+        )
+    if not has_universal and not (has_arm and has_intel):
+        raise SyncError(
+            f"{product_label} v{version}: incomplete macOS cask targets; "
+            "expected both darwin/arm64 and darwin/amd64 (or darwin/universal)"
+        )
+
+    targets: dict[str, tuple[str, str]] = {}
+    if has_universal:
+        best_rank = min(candidates_by_arch["universal"])
+        _, cdn_url, sha256 = candidates_by_arch["universal"][best_rank]
+        targets["universal"] = (cdn_url, sha256)
+    else:
+        shared_ranks = sorted(set(candidates_by_arch["arm64"]) & set(candidates_by_arch["amd64"]))
+        if shared_ranks:
+            rank = shared_ranks[0]
+            _, arm_url, arm_sha = candidates_by_arch["arm64"][rank]
+            _, intel_url, intel_sha = candidates_by_arch["amd64"][rank]
+        else:
+            _, arm_url, arm_sha = candidates_by_arch["arm64"][min(candidates_by_arch["arm64"])]
+            _, intel_url, intel_sha = candidates_by_arch["amd64"][min(candidates_by_arch["amd64"])]
+        targets["arm64"] = (arm_url, arm_sha)
+        targets["amd64"] = (intel_url, intel_sha)
+
+    return version, targets
+
+
+def templatize_cask_url(url: str, version: str, label: str) -> str:
+    if version not in url:
+        raise SyncError(f"{label}: cask URL {url!r} does not contain version {version!r}")
+    templated = url.replace(version, "#{version}")
+    if templated.replace("#{version}", version) != url:
+        raise SyncError(f"{label}: failed to safely templatize version in URL {url!r}")
+    return templated
+
+
+def extract_arch_template(arm_url: str, intel_url: str) -> tuple[str, str, str] | None:
+    if arm_url == intel_url:
+        return None
+    delimiters = "/-_."
+    min_len = min(len(arm_url), len(intel_url))
+    prefix_len = 0
+    while prefix_len < min_len and arm_url[prefix_len] == intel_url[prefix_len]:
+        prefix_len += 1
+    while prefix_len > 0 and arm_url[prefix_len - 1] not in delimiters:
+        prefix_len -= 1
+
+    suffix_len = 0
+    while (
+        suffix_len < (min_len - prefix_len)
+        and arm_url[len(arm_url) - 1 - suffix_len] == intel_url[len(intel_url) - 1 - suffix_len]
+    ):
+        suffix_len += 1
+    while suffix_len > 0 and arm_url[len(arm_url) - suffix_len] not in delimiters:
+        suffix_len -= 1
+
+    arm_end = len(arm_url) - suffix_len
+    intel_end = len(intel_url) - suffix_len
+    arm_token = arm_url[prefix_len:arm_end]
+    intel_token = intel_url[prefix_len:intel_end]
+    if not (ARCH_TOKEN_RE.fullmatch(arm_token) and ARCH_TOKEN_RE.fullmatch(intel_token)):
+        return None
+
+    prefix = arm_url[:prefix_len]
+    suffix = arm_url[arm_end:] if suffix_len else ""
+    template = f"{prefix}#{{arch}}{suffix}"
+    if template.replace("#{arch}", arm_token) != arm_url or template.replace("#{arch}", intel_token) != intel_url:
+        return None
+    return template, arm_token, intel_token
+
+
+def render_cask(
+    *,
+    token: str,
+    version: str,
+    targets: dict[str, tuple[str, str]],
+    name: str,
+    desc: str,
+    homepage: str,
+    app_bundle: str,
+    depends_on_macos: str,
+    uninstall_lines: tuple[str, ...],
+    zap_trash: tuple[str, ...],
+) -> str:
+    lines: list[str] = [f'cask "{token}" do']
+
+    if "universal" in targets:
+        uni_url, uni_sha = targets["universal"]
+        url_template = templatize_cask_url(uni_url, version, token)
+        lines.extend(
+            [
+                f'  version "{version}"',
+                f'  sha256 "{uni_sha}"',
+                "",
+                f'  url "{url_template}"',
+            ]
+        )
+    else:
+        arm_url, arm_sha = targets["arm64"]
+        intel_url, intel_sha = targets["amd64"]
+        arm_tpl = templatize_cask_url(arm_url, version, token)
+        intel_tpl = templatize_cask_url(intel_url, version, token)
+        arch_match = extract_arch_template(arm_tpl, intel_tpl)
+        if arch_match is not None:
+            url_template, arm_token, intel_token = arch_match
+            lines.extend(
+                [
+                    f'  arch arm: "{arm_token}", intel: "{intel_token}"',
+                    "",
+                    f'  version "{version}"',
+                    f'  sha256 arm:   "{arm_sha}",',
+                    f'         intel: "{intel_sha}"',
+                    "",
+                    f'  url "{url_template}"',
+                ]
+            )
+        else:
+            lines.extend(
+                [
+                    f'  version "{version}"',
+                    "",
+                    "  on_arm do",
+                    f'    sha256 "{arm_sha}"',
+                    "",
+                    f'    url "{arm_tpl}"',
+                    "  end",
+                    "  on_intel do",
+                    f'    sha256 "{intel_sha}"',
+                    "",
+                    f'    url "{intel_tpl}"',
+                    "  end",
+                ]
+            )
+
+    lines.extend(
+        [
+            f'  name "{name}"',
+            f'  desc "{desc}"',
+            f'  homepage "{homepage}"',
+            "",
+            "  auto_updates true",
+            f"  depends_on macos: :{depends_on_macos}",
+            "",
+            f'  app "{app_bundle}"',
+        ]
+    )
+
+    if uninstall_lines:
+        lines.append("")
+        lines.extend(uninstall_lines)
+
+    if zap_trash:
+        lines.append("")
+        lines.append("  zap trash: [")
+        for path in zap_trash:
+            lines.append(f'    "{path}",')
+        lines.append("  ]")
+
+    lines.append("end")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def render_shima_cask(version: str, targets: dict[str, tuple[str, str]]) -> str:
+    return render_cask(
+        token="shima",
+        version=version,
+        targets=targets,
+        name="Shima",
+        desc="Menu-bar OTP and login-link extractor",
+        homepage="https://becomeopc.com/shima",
+        app_bundle="Shima.app",
+        depends_on_macos="ventura",
+        uninstall_lines=(
+            '  uninstall launchctl: "dev.liyown.shima",',
+            '            quit:      "dev.liyown.shima"',
+        ),
+        zap_trash=(
+            "~/Library/Application Support/shima",
+            "~/Library/Caches/dev.liyown.shima",
+            "~/Library/LaunchAgents/dev.liyown.shima.plist",
+            "~/Library/Preferences/dev.liyown.shima.plist",
+            "~/Library/Saved Application State/dev.liyown.shima.savedState",
+            "~/Library/WebKit/dev.liyown.shima",
+        ),
+    )
+
+
+def render_img_cask(version: str, targets: dict[str, tuple[str, str]]) -> str:
+    return render_cask(
+        token="img",
+        version=version,
+        targets=targets,
+        name="img",
+        desc="Native image workspace, gallery manager, and local processor",
+        homepage="https://becomeopc.com/img",
+        app_bundle="Img.app",
+        depends_on_macos="ventura",
+        uninstall_lines=('  uninstall quit: "dev.img.desktop"',),
+        zap_trash=(
+            "~/Library/Application Support/aperture",
+            "~/Library/Application Support/img",
+            "~/Library/Caches/img",
+            "~/Library/Preferences/dev.img.desktop.plist",
+            "~/Library/Saved Application State/dev.img.desktop.savedState",
+        ),
+    )
+
+
+def fetch_shima_cask(api_base: str, fetcher: HttpFetcher) -> tuple[str | None, str | None, str | None, str]:
+    url = f"{api_base.rstrip('/')}/products/shima/latest"
+    status, payload = fetch_json(
+        fetcher, url, {"Accept": "application/json", "User-Agent": "becomeopc-homebrew-tap-sync/1.0"}
+    )
+    if status == 404:
+        return None, None, None, f"No published stable release for shima (404 from {url})"
+    if not isinstance(payload, dict):
+        raise SyncError(f"shima: unexpected JSON payload type from {url}")
+    version, targets = select_macos_cask_targets(payload, product_label="shima", require_desktop_marker=False)
+    channel = str((payload.get("release") or {}).get("channel") or "stable")
+    return version, channel, render_shima_cask(version, targets), ""
+
+
+def fetch_img_cask(api_base: str, fetcher: HttpFetcher) -> tuple[str | None, str | None, str | None, str]:
+    url = f"{api_base.rstrip('/')}/products/img/latest"
+    status, payload = fetch_json(
+        fetcher, url, {"Accept": "application/json", "User-Agent": "becomeopc-homebrew-tap-sync/1.0"}
+    )
+    if status == 404:
+        return None, None, None, f"No published stable release for img (404 from {url})"
+    if not isinstance(payload, dict):
+        raise SyncError(f"img-cask: unexpected JSON payload type from {url}")
+    version, targets = select_macos_cask_targets(payload, product_label="img-cask", require_desktop_marker=True)
+    channel = str((payload.get("release") or {}).get("channel") or "stable")
+    return version, channel, render_img_cask(version, targets), ""
+
+
 # ------------------------------------------------------------------ orchestration
 
 
@@ -800,8 +1145,17 @@ def format_commit_message(results: list[ProductSyncResult]) -> str:
     changed = [r for r in results if r.status in ("updated", "created") and r.version]
     if not changed:
         return ""
-    parts = [f"{r.product} to {r.version}" for r in changed]
-    return f"chore(formula): update {', '.join(parts)}"
+    formula_changed = [r for r in changed if r.kind == "formula"]
+    cask_changed = [r for r in changed if r.kind == "cask"]
+    if formula_changed and not cask_changed:
+        parts = [f"{r.product} to {r.version}" for r in formula_changed]
+        return f"chore(formula): update {', '.join(parts)}"
+    if cask_changed and not formula_changed:
+        parts = [f"{CASK_TOKENS.get(r.product, r.product)} to {r.version}" for r in cask_changed]
+        return f"chore(cask): update {', '.join(parts)}"
+    parts = [f"{r.product} to {r.version}" for r in formula_changed]
+    parts.extend(f"{CASK_TOKENS.get(r.product, r.product)} cask to {r.version}" for r in cask_changed)
+    return f"chore(tap): update {', '.join(parts)}"
 
 
 def _write_atomic(path: Path, content: str) -> None:
@@ -834,12 +1188,14 @@ def sync_formulae(
     formula_dir: Path,
     mode: str,
     products: list[str],
+    cask_dir: Path | None = None,
     api_base: str = DEFAULT_API_BASE,
     github_api_base: str = DEFAULT_GITHUB_API_BASE,
     memvault_repo: str = DEFAULT_MEMVAULT_REPO,
     github_token: str | None = None,
     fetcher: HttpFetcher = default_http_fetch,
 ) -> list[ProductSyncResult]:
+    resolved_cask_dir = cask_dir if cask_dir is not None else formula_dir.parent / "Casks"
     results: list[ProductSyncResult] = []
     pending_writes: list[tuple[Path, str]] = []
 
@@ -847,31 +1203,48 @@ def sync_formulae(
     # mutating any file on disk so a failure on one product cannot leave partial writes.
     for product in products:
         if product == "img":
+            kind = "formula"
+            target_path = formula_dir / "img.rb"
+            rel_path = "Formula/img.rb"
             version, channel, rendered, skip_reason = fetch_img_formula(api_base, fetcher)
         elif product == "trendpublish":
+            kind = "formula"
+            target_path = formula_dir / "trendpublish.rb"
+            rel_path = "Formula/trendpublish.rb"
             version, channel, rendered, skip_reason = fetch_trendpublish_formula(api_base, fetcher)
         elif product == "memvault":
+            kind = "formula"
+            target_path = formula_dir / "memvault.rb"
+            rel_path = "Formula/memvault.rb"
             version, channel, rendered, skip_reason = fetch_memvault_formula(
                 github_api_base, fetcher, repo=memvault_repo, github_token=github_token
             )
+        elif product == "img-cask":
+            kind = "cask"
+            target_path = resolved_cask_dir / "img.rb"
+            rel_path = "Casks/img.rb"
+            version, channel, rendered, skip_reason = fetch_img_cask(api_base, fetcher)
+        elif product == "shima":
+            kind = "cask"
+            target_path = resolved_cask_dir / "shima.rb"
+            rel_path = "Casks/shima.rb"
+            version, channel, rendered, skip_reason = fetch_shima_cask(api_base, fetcher)
         else:
             raise SyncError(f"Unknown product: {product}")
-
-        formula_path = formula_dir / f"{product}.rb"
-        rel_path = f"Formula/{product}.rb"
 
         if rendered is None:
             results.append(
                 ProductSyncResult(
                     product=product,
                     status="skipped_not_found",
-                    formula_path=str(formula_path),
+                    formula_path=str(target_path),
                     reason=skip_reason,
+                    kind=kind,
                 )
             )
             continue
 
-        existing = formula_path.read_text(encoding="utf-8") if formula_path.exists() else None
+        existing = target_path.read_text(encoding="utf-8") if target_path.exists() else None
         if existing == rendered:
             results.append(
                 ProductSyncResult(
@@ -879,7 +1252,8 @@ def sync_formulae(
                     status="unchanged",
                     version=version,
                     channel=channel,
-                    formula_path=str(formula_path),
+                    formula_path=str(target_path),
+                    kind=kind,
                 )
             )
             continue
@@ -892,16 +1266,17 @@ def sync_formulae(
                     status="drifted",
                     version=version,
                     channel=channel,
-                    formula_path=str(formula_path),
+                    formula_path=str(target_path),
                     reason=f"{rel_path} differs from upstream {product} v{version} ({channel})",
                     diff=diff,
+                    kind=kind,
                 )
             )
             continue
 
         status_label = "created" if existing is None else "updated"
         if mode == "apply":
-            pending_writes.append((formula_path, rendered))
+            pending_writes.append((target_path, rendered))
 
         results.append(
             ProductSyncResult(
@@ -909,39 +1284,40 @@ def sync_formulae(
                 status=status_label,
                 version=version,
                 channel=channel,
-                formula_path=str(formula_path),
+                formula_path=str(target_path),
                 diff=diff,
+                kind=kind,
             )
         )
 
     # Phase 2: atomically apply all validated writes (never create directories in check/dry-run).
     if mode == "apply" and pending_writes:
-        formula_dir.mkdir(parents=True, exist_ok=True)
-        for formula_path, rendered in pending_writes:
-            _write_atomic(formula_path, rendered)
+        for target_path, rendered in pending_writes:
+            target_path.parent.mkdir(parents=True, exist_ok=True)
+            _write_atomic(target_path, rendered)
 
     return results
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Sync and drift-check BecomeOPC Homebrew formulae from release metadata."
+        description="Sync and drift-check BecomeOPC Homebrew formulae and casks from release metadata."
     )
     mode_group = parser.add_mutually_exclusive_group()
     mode_group.add_argument(
         "--apply",
         action="store_true",
-        help="Write updated formulae to Formula/ (default).",
+        help="Write updated formulae/casks to Formula/ and Casks/ (default).",
     )
     mode_group.add_argument(
         "--dry-run",
         action="store_true",
-        help="Preview formula diffs without writing files.",
+        help="Preview formula/cask diffs without writing files.",
     )
     mode_group.add_argument(
         "--check",
         action="store_true",
-        help="Verify formulae match upstream metadata; exit non-zero on drift.",
+        help="Verify formulae/casks match upstream metadata; exit non-zero on drift.",
     )
     parser.add_argument(
         "--only",
@@ -962,6 +1338,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--formula-dir",
         default="Formula",
         help="Directory containing Homebrew formulae (default: Formula).",
+    )
+    parser.add_argument(
+        "--cask-dir",
+        default="Casks",
+        help="Directory containing Homebrew casks (default: Casks).",
     )
     parser.add_argument(
         "--commit-message-out",
@@ -993,6 +1374,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         results = sync_formulae(
             formula_dir=Path(args.formula_dir),
+            cask_dir=Path(args.cask_dir),
             mode=mode,
             products=products,
             api_base=args.api_base,

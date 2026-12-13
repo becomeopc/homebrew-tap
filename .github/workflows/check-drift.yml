@@ -8,9 +8,9 @@ on:
   workflow_dispatch:
     inputs:
       products:
-        description: "Comma-separated products to verify (default: img,trendpublish,memvault)"
+        description: "Comma-separated products to verify (default: img,trendpublish,memvault,img-cask,shima)"
         required: false
-        default: "img,trendpublish,memvault"
+        default: "img,trendpublish,memvault,img-cask,shima"
         type: string
 
 permissions:
@@ -38,17 +38,17 @@ jobs:
       - name: Run sync script unit tests
         run: python3 -m unittest discover -s tests -v
 
-      - name: Validate Ruby syntax of existing formulae
+      - name: Validate Ruby syntax of existing formulae and casks
         run: |
           set -euo pipefail
           shopt -s nullglob
-          for f in Formula/*.rb; do
+          for f in Formula/*.rb Casks/*.rb; do
             ruby -c "$f"
           done
 
-      - name: Check formula drift (read-only)
+      - name: Check formula and cask drift (read-only)
         env:
-          PRODUCTS: ${{ inputs.products || 'img,trendpublish,memvault' }}
+          PRODUCTS: ${{ inputs.products || 'img,trendpublish,memvault,img-cask,shima' }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
