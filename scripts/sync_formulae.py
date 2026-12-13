@@ -2,15 +2,18 @@
 """Synchronize and drift-check BecomeOPC Homebrew formulae and casks from release metadata.
 
 Sources:
-- `img`: BecomeOPC public release API (`GET /products/img/latest`, stable channel) -> `Formula/img.rb`.
-- `trendpublish`: BecomeOPC public release API (`GET /products/trendpublish/latest?channel=next`,
-  falling back to `GET /products/trendpublish/latest` ONLY on HTTP 404) -> `Formula/trendpublish.rb`.
+- BecomeOPC public release API products (`img`, `trendpublish`, `img-cask`, `shima`):
+  query `GET /products/<slug>/latest` (default `stable` channel) first, falling back to
+  `GET /products/<slug>/latest?channel=next` ONLY on HTTP 404.
+  - `img` -> `Formula/img.rb`
+  - `trendpublish` -> `Formula/trendpublish.rb`
+  - `img-cask` -> `Casks/img.rb`
+  - `shima` -> `Casks/shima.rb`
 - `memvault`: GitHub Releases API (`GET /repos/liyown/memvault/releases/latest`), using
   per-asset `digest` with `SHA256SUMS` fallback (zero cross-repo deploy keys) -> `Formula/memvault.rb`.
-- `img-cask`: BecomeOPC public release API (`GET /products/img/latest`, stable channel) -> `Casks/img.rb`.
-- `shima`: BecomeOPC public release API (`GET /products/shima/latest`, stable channel) -> `Casks/shima.rb`.
 
-Behavior when upstream has no published release (HTTP 404):
+Behavior when upstream has no published release (HTTP 404 on both `stable` and `next`,
+or 404 on GitHub Releases):
 - Skips the product cleanly, preserves any existing formula/cask untouched, never writes a
   placeholder or broken file, logs the skip reason, and does not fail the run.
 """
@@ -320,6 +323,41 @@ def fetch_json(
         raise SyncError(f"Invalid JSON from {url}: {exc}") from exc
 
 
+PLATFORM_REQUEST_HEADERS = {
+    "Accept": "application/json",
+    "User-Agent": "becomeopc-homebrew-tap-sync/1.0",
+}
+
+
+def fetch_platform_latest_release(
+    api_base: str,
+    slug: str,
+    fetcher: HttpFetcher,
+    *,
+    product_label: str,
+) -> tuple[dict[str, Any] | None, str, str]:
+    """Fetch a BecomeOPC release payload preferring stable, falling back to next ONLY on HTTP 404."""
+    base = api_base.rstrip("/")
+    stable_url = f"{base}/products/{slug}/latest"
+    status, payload = fetch_json(fetcher, stable_url, PLATFORM_REQUEST_HEADERS)
+    fetched_url = stable_url
+    default_channel = "stable"
+    if status == 404:
+        next_url = f"{base}/products/{slug}/latest?channel=next"
+        status, payload = fetch_json(fetcher, next_url, PLATFORM_REQUEST_HEADERS)
+        fetched_url = next_url
+        default_channel = "next"
+        if status == 404:
+            return (
+                None,
+                "",
+                f"No published stable or next release for {product_label} (404 from {stable_url} and {next_url})",
+            )
+    if not isinstance(payload, dict):
+        raise SyncError(f"{product_label}: unexpected JSON payload type from {fetched_url}")
+    return payload, default_channel, ""
+
+
 def normalize_os(raw_os: Any, filename: str) -> str | None:
     if isinstance(raw_os, str):
         val = raw_os.strip().lower()
@@ -507,26 +545,27 @@ def render_img_formula(version: str, targets: dict[tuple[str, str], tuple[str, s
 
 
 def fetch_img_formula(api_base: str, fetcher: HttpFetcher) -> tuple[str | None, str | None, str | None, str]:
-    url = f"{api_base.rstrip('/')}/products/img/latest"
-    status, payload = fetch_json(fetcher, url, {"Accept": "application/json", "User-Agent": "becomeopc-homebrew-tap-sync/1.0"})
-    if status == 404:
-        return None, None, None, f"No published stable release for img (404 from {url})"
-    if not isinstance(payload, dict):
-        raise SyncError(f"img: unexpected JSON payload type from {url}")
+    payload, default_channel, skip_reason = fetch_platform_latest_release(
+        api_base, "img", fetcher, product_label="img"
+    )
+    if payload is None:
+        return None, None, None, skip_reason
     version, targets = select_img_cli_targets(payload)
-    channel = str((payload.get("release") or {}).get("channel") or "stable")
+    channel = str((payload.get("release") or {}).get("channel") or default_channel).strip() or default_channel
     return version, channel, render_img_formula(version, targets), ""
 
 
 # ----------------------------------------------------------------- trendpublish
 
 
-def select_trendpublish_bundle(payload: dict[str, Any]) -> tuple[str, str, str, str]:
+def select_trendpublish_bundle(
+    payload: dict[str, Any], *, default_channel: str = "stable"
+) -> tuple[str, str, str, str]:
     release = payload.get("release")
     if not isinstance(release, dict):
         raise SyncError("trendpublish: payload missing release object")
     version = validate_version(release.get("version"), "trendpublish")
-    channel = str(release.get("channel") or "stable").strip()
+    channel = str(release.get("channel") or default_channel).strip() or default_channel
 
     artifacts = payload.get("artifacts")
     if not isinstance(artifacts, list):
@@ -655,22 +694,12 @@ end
 def fetch_trendpublish_formula(
     api_base: str, fetcher: HttpFetcher
 ) -> tuple[str | None, str | None, str | None, str]:
-    headers = {"Accept": "application/json", "User-Agent": "becomeopc-homebrew-tap-sync/1.0"}
-    next_url = f"{api_base.rstrip('/')}/products/trendpublish/latest?channel=next"
-    status, payload = fetch_json(fetcher, next_url, headers)
-    if status == 404:
-        stable_url = f"{api_base.rstrip('/')}/products/trendpublish/latest"
-        status, payload = fetch_json(fetcher, stable_url, headers)
-        if status == 404:
-            return (
-                None,
-                None,
-                None,
-                f"No published next or stable release for trendpublish (404 from {next_url} and {stable_url})",
-            )
-    if not isinstance(payload, dict):
-        raise SyncError("trendpublish: unexpected JSON payload type")
-    version, channel, cdn_url, sha256 = select_trendpublish_bundle(payload)
+    payload, default_channel, skip_reason = fetch_platform_latest_release(
+        api_base, "trendpublish", fetcher, product_label="trendpublish"
+    )
+    if payload is None:
+        return None, None, None, skip_reason
+    version, channel, cdn_url, sha256 = select_trendpublish_bundle(payload, default_channel=default_channel)
     return version, channel, render_trendpublish_formula(version, cdn_url, sha256), ""
 
 
@@ -1098,30 +1127,24 @@ def render_img_cask(version: str, targets: dict[str, tuple[str, str]]) -> str:
 
 
 def fetch_shima_cask(api_base: str, fetcher: HttpFetcher) -> tuple[str | None, str | None, str | None, str]:
-    url = f"{api_base.rstrip('/')}/products/shima/latest"
-    status, payload = fetch_json(
-        fetcher, url, {"Accept": "application/json", "User-Agent": "becomeopc-homebrew-tap-sync/1.0"}
+    payload, default_channel, skip_reason = fetch_platform_latest_release(
+        api_base, "shima", fetcher, product_label="shima"
     )
-    if status == 404:
-        return None, None, None, f"No published stable release for shima (404 from {url})"
-    if not isinstance(payload, dict):
-        raise SyncError(f"shima: unexpected JSON payload type from {url}")
+    if payload is None:
+        return None, None, None, skip_reason
     version, targets = select_macos_cask_targets(payload, product_label="shima", require_desktop_marker=False)
-    channel = str((payload.get("release") or {}).get("channel") or "stable")
+    channel = str((payload.get("release") or {}).get("channel") or default_channel).strip() or default_channel
     return version, channel, render_shima_cask(version, targets), ""
 
 
 def fetch_img_cask(api_base: str, fetcher: HttpFetcher) -> tuple[str | None, str | None, str | None, str]:
-    url = f"{api_base.rstrip('/')}/products/img/latest"
-    status, payload = fetch_json(
-        fetcher, url, {"Accept": "application/json", "User-Agent": "becomeopc-homebrew-tap-sync/1.0"}
+    payload, default_channel, skip_reason = fetch_platform_latest_release(
+        api_base, "img", fetcher, product_label="img-cask"
     )
-    if status == 404:
-        return None, None, None, f"No published stable release for img (404 from {url})"
-    if not isinstance(payload, dict):
-        raise SyncError(f"img-cask: unexpected JSON payload type from {url}")
+    if payload is None:
+        return None, None, None, skip_reason
     version, targets = select_macos_cask_targets(payload, product_label="img-cask", require_desktop_marker=True)
-    channel = str((payload.get("release") or {}).get("channel") or "stable")
+    channel = str((payload.get("release") or {}).get("channel") or default_channel).strip() or default_channel
     return version, channel, render_img_cask(version, targets), ""
 
 

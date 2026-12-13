@@ -323,9 +323,11 @@ IMG_DESKTOP_LATEST_FIXTURE = {
 }
 
 
-def start_mock_server(routes: dict[str, tuple[int, bytes]]):
+def start_mock_server(routes: dict[str, tuple[int, bytes]], requested_paths: list[str] | None = None):
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):  # noqa: N802
+            if requested_paths is not None:
+                requested_paths.append(self.path)
             status, body = routes.get(
                 self.path,
                 (404, json.dumps({"error": {"code": "not_found", "message": "not found"}}).encode()),
@@ -426,51 +428,217 @@ class SyncFormulaeTests(unittest.TestCase):
         self.assert_valid_ruby(self.formula_dir / "trendpublish.rb")
         self.assert_valid_ruby(self.formula_dir / "memvault.rb")
 
-    def test_trendpublish_falls_back_to_stable_only_on_404(self):
+    def test_platform_prefers_stable_when_both_stable_and_next_exist(self):
+        img_next_fixture = {
+            **IMG_DESKTOP_LATEST_FIXTURE,
+            "release": {**IMG_DESKTOP_LATEST_FIXTURE["release"], "version": "0.6.0-beta.1", "channel": "next"},
+            "artifacts": [
+                {
+                    **art,
+                    "filename": art["filename"].replace("0.5.1", "0.6.0-beta.1"),
+                    "cdn_url": art["cdn_url"].replace("0.5.1", "0.6.0-beta.1"),
+                }
+                for art in IMG_DESKTOP_LATEST_FIXTURE["artifacts"]
+            ],
+        }
+        shima_next_fixture = {
+            **SHIMA_LATEST_FIXTURE,
+            "release": {**SHIMA_LATEST_FIXTURE["release"], "version": "0.5.0-beta.1", "channel": "next"},
+            "artifacts": [
+                {
+                    **art,
+                    "cdn_url": art["cdn_url"].replace("v0.4.1", "v0.5.0-beta.1"),
+                }
+                for art in SHIMA_LATEST_FIXTURE["artifacts"]
+            ],
+        }
+        trendpublish_newer_next_fixture = {
+            **TRENDPUBLISH_NEXT_FIXTURE,
+            "release": {**TRENDPUBLISH_NEXT_FIXTURE["release"], "version": "4.1.0-beta.1", "channel": "next"},
+            "artifacts": [
+                {
+                    "filename": "trendpublish-4.1.0-beta.1.tgz",
+                    "role": "binary",
+                    "format": "tgz",
+                    "sha256": "9" * 64,
+                    "cdn_url": "https://downloads.becomeopc.com/trendpublish/v4.1.0-beta.1/trendpublish-4.1.0-beta.1.tgz",
+                },
+            ],
+        }
+
+        requested_paths: list[str] = []
         server, base = start_mock_server(
             {
-                "/products/trendpublish/latest?channel=next": (
-                    404,
-                    json_bytes({"error": {"code": "not_found", "message": "no next channel"}}),
-                ),
+                "/products/img/latest": (200, json_bytes(IMG_DESKTOP_LATEST_FIXTURE)),
+                "/products/img/latest?channel=next": (200, json_bytes(img_next_fixture)),
                 "/products/trendpublish/latest": (200, json_bytes(TRENDPUBLISH_STABLE_FIXTURE)),
-            }
+                "/products/trendpublish/latest?channel=next": (200, json_bytes(trendpublish_newer_next_fixture)),
+                "/products/shima/latest": (200, json_bytes(SHIMA_LATEST_FIXTURE)),
+                "/products/shima/latest?channel=next": (200, json_bytes(shima_next_fixture)),
+            },
+            requested_paths=requested_paths,
         )
         try:
             results = sf.sync_formulae(
                 formula_dir=self.formula_dir,
+                cask_dir=self.cask_dir,
                 mode="apply",
-                products=["trendpublish"],
+                products=["img", "trendpublish", "img-cask", "shima"],
                 api_base=base,
             )
         finally:
             server.shutdown()
             server.server_close()
 
-        self.assertEqual(results[0].status, "updated")
-        self.assertEqual(results[0].version, "4.0.0")
-        self.assertEqual(results[0].channel, "stable")
+        by_product = {r.product: r for r in results}
+        self.assertEqual(by_product["img"].version, "0.5.1")
+        self.assertEqual(by_product["img"].channel, "stable")
+        self.assertEqual(by_product["trendpublish"].version, "4.0.0")
+        self.assertEqual(by_product["trendpublish"].channel, "stable")
+        self.assertEqual(by_product["img-cask"].version, "0.5.1")
+        self.assertEqual(by_product["img-cask"].channel, "stable")
+        self.assertEqual(by_product["shima"].version, "0.4.1")
+        self.assertEqual(by_product["shima"].channel, "stable")
+
+        # Must not query ?channel=next when stable returns HTTP 200
+        self.assertEqual(
+            [p for p in requested_paths if "channel=next" in p],
+            [],
+        )
+
         tp_rb = (self.formula_dir / "trendpublish.rb").read_text(encoding="utf-8")
         self.assertIn('version "4.0.0"', tp_rb)
         self.assertIn(f'sha256 "{"f" * 64}"', tp_rb)
-        self.assert_valid_ruby(self.formula_dir / "trendpublish.rb")
+        self.assertNotIn("beta", tp_rb)
 
-    def test_trendpublish_non_404_error_fails_without_fallback(self):
+        self.assert_valid_ruby(self.formula_dir / "img.rb")
+        self.assert_valid_ruby(self.formula_dir / "trendpublish.rb")
+        self.assert_valid_ruby(self.cask_dir / "img.rb")
+        self.assert_valid_ruby(self.cask_dir / "shima.rb")
+
+    def test_platform_falls_back_to_next_only_on_stable_404(self):
+        img_next_fixture = {
+            **IMG_DESKTOP_LATEST_FIXTURE,
+            "release": {**IMG_DESKTOP_LATEST_FIXTURE["release"], "version": "0.6.0-beta.1", "channel": "next"},
+            "artifacts": [
+                {
+                    **art,
+                    "filename": art["filename"].replace("0.5.1", "0.6.0-beta.1"),
+                    "cdn_url": art["cdn_url"].replace("0.5.1", "0.6.0-beta.1"),
+                }
+                for art in IMG_DESKTOP_LATEST_FIXTURE["artifacts"]
+            ],
+        }
+        shima_next_fixture = {
+            **SHIMA_LATEST_FIXTURE,
+            "release": {**SHIMA_LATEST_FIXTURE["release"], "version": "0.5.0-beta.1", "channel": "next"},
+            "artifacts": [
+                {
+                    **art,
+                    "cdn_url": art["cdn_url"].replace("v0.4.1", "v0.5.0-beta.1"),
+                }
+                for art in SHIMA_LATEST_FIXTURE["artifacts"]
+            ],
+        }
+
+        requested_paths: list[str] = []
         server, base = start_mock_server(
             {
-                "/products/trendpublish/latest?channel=next": (500, b"upstream error"),
-                "/products/trendpublish/latest": (200, json_bytes(TRENDPUBLISH_STABLE_FIXTURE)),
-            }
+                "/products/img/latest": (
+                    404,
+                    json_bytes({"error": {"code": "not_found", "message": "no stable channel"}}),
+                ),
+                "/products/img/latest?channel=next": (200, json_bytes(img_next_fixture)),
+                "/products/trendpublish/latest": (
+                    404,
+                    json_bytes({"error": {"code": "not_found", "message": "no stable channel"}}),
+                ),
+                "/products/trendpublish/latest?channel=next": (200, json_bytes(TRENDPUBLISH_NEXT_FIXTURE)),
+                "/products/shima/latest": (
+                    404,
+                    json_bytes({"error": {"code": "not_found", "message": "no stable channel"}}),
+                ),
+                "/products/shima/latest?channel=next": (200, json_bytes(shima_next_fixture)),
+            },
+            requested_paths=requested_paths,
         )
         try:
-            with self.assertRaises(sf.SyncError) as ctx:
-                sf.sync_formulae(
-                    formula_dir=self.formula_dir,
-                    mode="apply",
-                    products=["trendpublish"],
-                    api_base=base,
-                )
-            self.assertIn("HTTP 500", str(ctx.exception))
+            results = sf.sync_formulae(
+                formula_dir=self.formula_dir,
+                cask_dir=self.cask_dir,
+                mode="apply",
+                products=["img", "trendpublish", "img-cask", "shima"],
+                api_base=base,
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+
+        by_product = {r.product: r for r in results}
+        self.assertEqual(by_product["img"].version, "0.6.0-beta.1")
+        self.assertEqual(by_product["img"].channel, "next")
+        self.assertEqual(by_product["trendpublish"].version, "4.0.0-beta.5")
+        self.assertEqual(by_product["trendpublish"].channel, "next")
+        self.assertEqual(by_product["img-cask"].version, "0.6.0-beta.1")
+        self.assertEqual(by_product["img-cask"].channel, "next")
+        self.assertEqual(by_product["shima"].version, "0.5.0-beta.1")
+        self.assertEqual(by_product["shima"].channel, "next")
+
+        # Stable must be queried before next for every product
+        self.assertEqual(
+            requested_paths,
+            [
+                "/products/img/latest",
+                "/products/img/latest?channel=next",
+                "/products/trendpublish/latest",
+                "/products/trendpublish/latest?channel=next",
+                "/products/img/latest",
+                "/products/img/latest?channel=next",
+                "/products/shima/latest",
+                "/products/shima/latest?channel=next",
+            ],
+        )
+
+        self.assertIn('version "4.0.0-beta.5"', (self.formula_dir / "trendpublish.rb").read_text(encoding="utf-8"))
+        self.assertIn('version "0.6.0-beta.1"', (self.formula_dir / "img.rb").read_text(encoding="utf-8"))
+        self.assertIn('version "0.6.0-beta.1"', (self.cask_dir / "img.rb").read_text(encoding="utf-8"))
+        self.assertIn('version "0.5.0-beta.1"', (self.cask_dir / "shima.rb").read_text(encoding="utf-8"))
+
+        self.assert_valid_ruby(self.formula_dir / "img.rb")
+        self.assert_valid_ruby(self.formula_dir / "trendpublish.rb")
+        self.assert_valid_ruby(self.cask_dir / "img.rb")
+        self.assert_valid_ruby(self.cask_dir / "shima.rb")
+
+    def test_platform_non_404_error_on_stable_fails_without_next_fallback(self):
+        requested_paths: list[str] = []
+        server, base = start_mock_server(
+            {
+                "/products/trendpublish/latest": (500, b"upstream error"),
+                "/products/trendpublish/latest?channel=next": (200, json_bytes(TRENDPUBLISH_NEXT_FIXTURE)),
+                "/products/img/latest": (502, b"bad gateway"),
+                "/products/img/latest?channel=next": (200, json_bytes(IMG_LATEST_FIXTURE)),
+                "/products/shima/latest": (503, b"unavailable"),
+                "/products/shima/latest?channel=next": (200, json_bytes(SHIMA_LATEST_FIXTURE)),
+            },
+            requested_paths=requested_paths,
+        )
+        try:
+            for product, expected_status in (
+                ("trendpublish", "HTTP 500"),
+                ("img", "HTTP 502"),
+                ("img-cask", "HTTP 502"),
+                ("shima", "HTTP 503"),
+            ):
+                with self.assertRaises(sf.SyncError) as ctx:
+                    sf.sync_formulae(
+                        formula_dir=self.formula_dir,
+                        cask_dir=self.cask_dir,
+                        mode="apply",
+                        products=[product],
+                        api_base=base,
+                    )
+                self.assertIn(expected_status, str(ctx.exception))
+            self.assertEqual([p for p in requested_paths if "channel=next" in p], [])
         finally:
             server.shutdown()
             server.server_close()
