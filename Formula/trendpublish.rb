@@ -1,8 +1,9 @@
 class Trendpublish < Formula
   desc "Self-hosted content generation and multi-channel publishing CLI"
   homepage "https://becomeopc.com/trendpublish"
-  url "https://registry.npmjs.org/@becomeopc/trendpublish/-/trendpublish-4.0.0-beta.3.tgz"
-  sha256 "61b24a1dea2ac51c625c431e957701be07b15d34b6d0da4acffea07b24a999d3"
+  url "https://downloads.becomeopc.com/trendpublish/v4.0.0-beta.5/trendpublish-bundle.tar.gz"
+  version "4.0.0-beta.5"
+  sha256 "cf018ba6ef7a231440fbfcde67f6786706eca7955e6deaa8a7f378914350ba99"
   license "MIT"
 
   depends_on "node@24"
@@ -50,7 +51,7 @@ class Trendpublish < Formula
 
   test do
     assert_match "TrendPublish", shell_output("#{bin}/trendpublish help")
-    node_bin = formula_opt_bin("node@24")/"node"
+    node_bin = Formula["node@24"].opt_bin/"node"
     pkg_dir = libexec/"lib/node_modules/@becomeopc/trendpublish"
     system node_bin, "-e",
            "import { createRequire } from 'node:module';" \
