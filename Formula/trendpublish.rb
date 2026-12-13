@@ -1,9 +1,9 @@
 class Trendpublish < Formula
   desc "Self-hosted content generation and multi-channel publishing CLI"
   homepage "https://becomeopc.com/trendpublish"
-  url "https://downloads.becomeopc.com/trendpublish/v4.0.0-beta.5/trendpublish-bundle.tar.gz"
-  version "4.0.0-beta.5"
-  sha256 "cf018ba6ef7a231440fbfcde67f6786706eca7955e6deaa8a7f378914350ba99"
+  url "https://downloads.becomeopc.com/trendpublish/v4.0.0-beta.6/trendpublish-bundle.tar.gz"
+  version "4.0.0-beta.6"
+  sha256 "2a8c5b022fefa94be6be03a479383049aa9011d7ae8d7cdfe0ae1bc4205f54ee"
   license "MIT"
 
   depends_on "node@24"
