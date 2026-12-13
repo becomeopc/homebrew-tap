@@ -64,12 +64,13 @@ brew install becomeopc/tap/memvault
 Formulae and casks are kept up to date by this repository's self-update workflows using only the built-in `GITHUB_TOKEN` (no cross-repo PATs or deploy keys):
 
 - `.github/workflows/update-formulae.yml`: runs every 6 hours (and via `workflow_dispatch`) to sync formulae and casks from upstream release metadata and commit only when changed.
-  - `Formula/img.rb`: reads `GET https://becomeopc.com/api/v1/releases/public/products/img/latest` (stable channel) using versioned `downloads.becomeopc.com` `cdn_url` and platform SHA-256 digests.
-  - `Formula/trendpublish.rb`: queries `GET https://becomeopc.com/api/v1/releases/public/products/trendpublish/latest?channel=next`, falling back to the default `stable` channel only on HTTP 404.
+  - BecomeOPC Release Registry products (`Formula/img.rb`, `Formula/trendpublish.rb`, `Casks/img.rb`, `Casks/shima.rb`) query `GET https://becomeopc.com/api/v1/releases/public/products/<slug>/latest` (`stable` channel) first and fall back to `?channel=next` only on HTTP 404:
+    - `Formula/img.rb`: reads `/products/img/latest` (versioned `downloads.becomeopc.com` `cdn_url` and platform SHA-256 digests).
+    - `Formula/trendpublish.rb`: reads `/products/trendpublish/latest` (`stable` preferred; falls back to `?channel=next` while no `stable` release is published).
+    - `Casks/img.rb`: reads `/products/img/latest` (macOS desktop `.zip` preferred over `.dmg` for `arm64`/`x86_64`).
+    - `Casks/shima.rb`: reads `/products/shima/latest` (macOS universal `.zip` preferred over `.dmg`).
   - `Formula/memvault.rb`: reads `GET https://api.github.com/repos/liyown/memvault/releases/latest` (per-asset SHA-256 `digest` with `SHA256SUMS` fallback).
-  - `Casks/img.rb`: reads `GET https://becomeopc.com/api/v1/releases/public/products/img/latest` (stable channel, macOS desktop `.zip` preferred over `.dmg` for `arm64`/`x86_64`).
-  - `Casks/shima.rb`: reads `GET https://becomeopc.com/api/v1/releases/public/products/shima/latest` (stable channel, macOS universal `.zip` preferred over `.dmg`).
-  - Products with no published upstream release (HTTP 404) are skipped cleanly without modifying existing formulae/casks or generating placeholders.
+  - Products with no published upstream release (HTTP 404 on both `stable` and `next`, or 404 on GitHub Releases) are skipped cleanly without modifying existing formulae/casks or generating placeholders.
 - `.github/workflows/check-drift.yml`: runs daily (read-only) with `python3 scripts/sync_formulae.py --check` and fails if any published formula or cask has drifted from upstream metadata.
 - `.github/workflows/ci.yml`: runs on pull requests and `main` pushes to verify unit tests, Ruby syntax, and dry-run sync.
 
