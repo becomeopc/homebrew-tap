@@ -2,14 +2,14 @@
 
 ## Formulae
 
-### Memvault
+### img
 
 ```sh
-brew install becomeopc/tap/memvault
-memvault version
+brew install becomeopc/tap/img
+img version
 ```
 
-Upgrade with `brew update && brew upgrade becomeopc/tap/memvault`.
+Upgrade with `brew update && brew upgrade becomeopc/tap/img`.
 
 ### TrendPublish
 
@@ -20,6 +20,15 @@ trendpublish open
 ```
 
 Upgrade with `brew update && brew upgrade becomeopc/tap/trendpublish && trendpublish daemon restart`.
+
+### Memvault
+
+```sh
+brew install becomeopc/tap/memvault
+memvault version
+```
+
+Upgrade with `brew update && brew upgrade becomeopc/tap/memvault`.
 
 ## Migrating from `liyown/tap`
 
@@ -34,8 +43,19 @@ brew install becomeopc/tap/memvault
 
 ## Automation
 
-- `Formula/memvault.rb`: uses prebuilt archives and SHA-256 checksums from
-  [liyown/memvault releases](https://github.com/liyown/memvault/releases), updated after each stable release.
-- `Formula/trendpublish.rb`: installs [`@becomeopc/trendpublish`](https://www.npmjs.com/package/@becomeopc/trendpublish)
-  with a pinned `node@24` runtime, updated by the [liyown/ai-trend-publish](https://github.com/liyown/ai-trend-publish)
-  release workflow.
+Formulae are kept up to date by this repository's self-update workflows using only the built-in `GITHUB_TOKEN` (no cross-repo PATs or deploy keys):
+
+- `.github/workflows/update-formulae.yml`: runs every 6 hours (and via `workflow_dispatch`) to sync formulae from upstream release metadata and commit only when changed.
+  - `Formula/img.rb`: reads `GET https://becomeopc.com/api/v1/releases/public/products/img/latest` (stable channel) using versioned `downloads.becomeopc.com` `cdn_url` and platform SHA-256 digests.
+  - `Formula/trendpublish.rb`: queries `GET https://becomeopc.com/api/v1/releases/public/products/trendpublish/latest?channel=next`, falling back to the default `stable` channel only on HTTP 404.
+  - `Formula/memvault.rb`: reads `GET https://api.github.com/repos/liyown/memvault/releases/latest` (per-asset SHA-256 `digest` with `SHA256SUMS` fallback).
+  - Products with no published upstream release (HTTP 404) are skipped cleanly without modifying existing formulae or generating placeholders.
+- `.github/workflows/check-drift.yml`: runs daily (read-only) with `python3 scripts/sync_formulae.py --check` and fails if any published formula has drifted from upstream metadata.
+
+### Local testing
+
+```sh
+python3 -m unittest discover -s tests -v
+python3 scripts/sync_formulae.py --dry-run
+python3 scripts/sync_formulae.py --check
+```
