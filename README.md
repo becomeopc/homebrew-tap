@@ -64,8 +64,8 @@ brew install becomeopc/tap/memvault
 Formulae and casks are kept up to date by this repository's self-update workflows using only the built-in `GITHUB_TOKEN` (no cross-repo PATs or deploy keys):
 
 - `.github/workflows/update-formulae.yml`: runs every 6 hours (and via `workflow_dispatch`) to sync formulae and casks from upstream release metadata and commit only when changed.
-  - BecomeOPC Release Registry products (`Formula/img.rb`, `Formula/trendpublish.rb`, `Casks/img.rb`, `Casks/shima.rb`) query `GET https://becomeopc.com/api/v1/releases/public/products/<slug>/latest` (`stable` channel) first and fall back to `?channel=next` only on HTTP 404:
-    - `Formula/img.rb`: reads `/products/img/latest` (versioned `downloads.becomeopc.com` `cdn_url` and platform SHA-256 digests).
+  - BecomeOPC Release Registry products (`Formula/img.rb`, `Formula/trendpublish.rb`, `Casks/img.rb`, `Casks/shima.rb`) query `GET https://becomeopc.com/api/v1/releases/public/products/<slug>/latest` (`stable` channel) first and fall back to `?channel=next` only on HTTP 404, emitting version-pinned `https://becomeopc.com/dl/<slug>/v<version>/<filename>` URLs (HTTP 302 to immutable R2 CDN objects for download counting with identical SHA-256):
+    - `Formula/img.rb`: reads `/products/img/latest` (CLI tarballs and platform SHA-256 digests).
     - `Formula/trendpublish.rb`: reads `/products/trendpublish/latest` (`stable` preferred; falls back to `?channel=next` while no `stable` release is published).
     - `Casks/img.rb`: reads `/products/img/latest` (macOS desktop `.zip` preferred over `.dmg` for `arm64`/`x86_64`).
     - `Casks/shima.rb`: reads `/products/shima/latest` (macOS universal `.zip` preferred over `.dmg`).

@@ -5,7 +5,7 @@ cask "img" do
   sha256 arm:   "a1b9bda609a87a0cc55cfe50e6d34d13b3bb60c4917c2b7838b21ab70458d29e",
          intel: "6aee89be6b41aa0fc696026f4b1692052c3e8fd1d9c6cf93d2e55edb7fe8f9e7"
 
-  url "https://downloads.becomeopc.com/img/v#{version}/img-desktop_#{version}_macos_#{arch}.zip"
+  url "https://becomeopc.com/dl/img/v#{version}/img-desktop_#{version}_macos_#{arch}.zip"
   name "img"
   desc "Native image workspace, gallery manager, and local processor"
   homepage "https://becomeopc.com/img"

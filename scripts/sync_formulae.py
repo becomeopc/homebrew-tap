@@ -74,6 +74,8 @@ MAX_REDIRECTS = 5
 MAX_RESPONSE_BYTES = 10 * 1024 * 1024  # 10 MiB
 
 PLATFORM_CDN_ALLOWED_HOSTS = frozenset({"downloads.becomeopc.com"})
+PLATFORM_DOWNLOAD_ALLOWED_HOSTS = frozenset({"becomeopc.com"})
+DEFAULT_DOWNLOAD_ORIGIN = "https://becomeopc.com"
 GITHUB_RELEASE_ALLOWED_HOSTS = frozenset(
     {
         "github.com",
@@ -303,7 +305,49 @@ def validate_https_url(
 def verify_url_matches_filename(url: str, filename: str, label: str) -> None:
     path_name = urllib.parse.unquote(urllib.parse.urlparse(url).path.rsplit("/", 1)[-1])
     if path_name != filename:
-        raise SyncError(f"{label}: cdn_url basename {path_name!r} does not match filename {filename!r}")
+        raise SyncError(f"{label}: URL basename {path_name!r} does not match filename {filename!r}")
+
+
+def build_platform_download_url(
+    art: dict[str, Any],
+    *,
+    product_slug: str,
+    version: str,
+    filename: str,
+    label: str,
+) -> str:
+    """Validate release metadata and return the version-pinned /dl redirect URL.
+
+    Routing Homebrew formulae/casks through `/dl/<product>/v<version>/<filename>`
+    counts installs on the BecomeOPC release platform while 302-redirecting to the
+    exact immutable CDN object (preserving SHA-256 and preventing drift against
+    mutable `latest`/`next` refs when a new version ships before `brew update`).
+    """
+    cdn_url = validate_https_url(
+        art.get("cdn_url"), label, allowed_hosts=PLATFORM_CDN_ALLOWED_HOSTS
+    )
+    verify_url_matches_filename(cdn_url, filename, label)
+
+    raw_download_url = art.get("download_url")
+    if raw_download_url is not None:
+        validated_dl = validate_https_url(
+            raw_download_url, label, allowed_hosts=PLATFORM_DOWNLOAD_ALLOWED_HOSTS
+        )
+        verify_url_matches_filename(validated_dl, filename, label)
+        parsed_dl = urllib.parse.urlparse(validated_dl)
+        origin = f"{parsed_dl.scheme}://{parsed_dl.netloc}"
+    else:
+        origin = DEFAULT_DOWNLOAD_ORIGIN
+
+    encoded_slug = urllib.parse.quote(product_slug, safe="")
+    encoded_ref = urllib.parse.quote(f"v{version}", safe="+")
+    encoded_file = urllib.parse.quote(filename, safe="")
+    versioned_url = f"{origin}/dl/{encoded_slug}/{encoded_ref}/{encoded_file}"
+    validated = validate_https_url(
+        versioned_url, label, allowed_hosts=PLATFORM_DOWNLOAD_ALLOWED_HOSTS
+    )
+    verify_url_matches_filename(validated, filename, label)
+    return validated
 
 
 def fetch_json(
@@ -435,15 +479,18 @@ def select_img_cli_targets(payload: dict[str, Any]) -> tuple[str, dict[tuple[str
         else:
             continue
 
-        cdn_url = validate_https_url(
-            art.get("cdn_url"), f"img ({filename})", allowed_hosts=PLATFORM_CDN_ALLOWED_HOSTS
+        download_url = build_platform_download_url(
+            art,
+            product_slug="img",
+            version=version,
+            filename=filename,
+            label=f"img ({filename})",
         )
-        verify_url_matches_filename(cdn_url, filename, f"img ({filename})")
         sha256 = validate_sha256(art.get("sha256"), f"img ({filename})")
         key = (os_name, arch)
         if key in targets:
             raise SyncError(f"img: duplicate CLI artifact for target {os_name}/{arch}: {filename}")
-        targets[key] = (cdn_url, sha256)
+        targets[key] = (download_url, sha256)
 
     if not targets:
         raise SyncError(f"img v{version}: no matching macOS/Linux CLI tarball artifacts found")
@@ -592,12 +639,13 @@ def select_trendpublish_bundle(
         if not (lower.endswith(".tgz") or lower.endswith(".tar.gz")):
             continue
 
-        cdn_url = validate_https_url(
-            art.get("cdn_url"),
-            f"trendpublish ({filename})",
-            allowed_hosts=PLATFORM_CDN_ALLOWED_HOSTS,
+        download_url = build_platform_download_url(
+            art,
+            product_slug="trendpublish",
+            version=version,
+            filename=filename,
+            label=f"trendpublish ({filename})",
         )
-        verify_url_matches_filename(cdn_url, filename, f"trendpublish ({filename})")
         sha256 = validate_sha256(art.get("sha256"), f"trendpublish ({filename})")
 
         # Prefer npm-pack `.tgz` tarball (or bundle-named tarball) over generic `.tar.gz`.
@@ -606,7 +654,7 @@ def select_trendpublish_bundle(
             rank = 0
         elif "bundle" in lower or "cli" in lower:
             rank = 1
-        candidates.append((rank, filename, cdn_url, sha256))
+        candidates.append((rank, filename, download_url, sha256))
 
     if not candidates:
         raise SyncError(f"trendpublish v{version} ({channel}): no bundle (.tgz/.tar.gz) artifact found")
@@ -857,6 +905,7 @@ def _cask_archive_rank(lower_filename: str) -> int | None:
 def select_macos_cask_targets(
     payload: dict[str, Any],
     *,
+    product_slug: str,
     product_label: str,
     require_desktop_marker: bool = False,
 ) -> tuple[str, dict[str, tuple[str, str]]]:
@@ -891,12 +940,13 @@ def select_macos_cask_targets(
         if os_name != "darwin" or arch not in ("arm64", "amd64", "universal"):
             continue
 
-        cdn_url = validate_https_url(
-            art.get("cdn_url"),
-            f"{product_label} ({filename})",
-            allowed_hosts=PLATFORM_CDN_ALLOWED_HOSTS,
+        download_url = build_platform_download_url(
+            art,
+            product_slug=product_slug,
+            version=version,
+            filename=filename,
+            label=f"{product_label} ({filename})",
         )
-        verify_url_matches_filename(cdn_url, filename, f"{product_label} ({filename})")
         sha256 = validate_sha256(art.get("sha256"), f"{product_label} ({filename})")
 
         arch_ranks = candidates_by_arch.setdefault(arch, {})
@@ -906,7 +956,7 @@ def select_macos_cask_targets(
                 f"{product_label}: duplicate macOS cask artifact for arch {arch} at rank {rank}: "
                 f"{existing_name}, {filename}"
             )
-        arch_ranks[rank] = (filename, cdn_url, sha256)
+        arch_ranks[rank] = (filename, download_url, sha256)
 
     if not candidates_by_arch:
         raise SyncError(f"{product_label} v{version}: no matching macOS desktop archive (.zip/.dmg) found")
@@ -1132,7 +1182,9 @@ def fetch_shima_cask(api_base: str, fetcher: HttpFetcher) -> tuple[str | None, s
     )
     if payload is None:
         return None, None, None, skip_reason
-    version, targets = select_macos_cask_targets(payload, product_label="shima", require_desktop_marker=False)
+    version, targets = select_macos_cask_targets(
+        payload, product_slug="shima", product_label="shima", require_desktop_marker=False
+    )
     channel = str((payload.get("release") or {}).get("channel") or default_channel).strip() or default_channel
     return version, channel, render_shima_cask(version, targets), ""
 
@@ -1143,7 +1195,9 @@ def fetch_img_cask(api_base: str, fetcher: HttpFetcher) -> tuple[str | None, str
     )
     if payload is None:
         return None, None, None, skip_reason
-    version, targets = select_macos_cask_targets(payload, product_label="img-cask", require_desktop_marker=True)
+    version, targets = select_macos_cask_targets(
+        payload, product_slug="img", product_label="img-cask", require_desktop_marker=True
+    )
     channel = str((payload.get("release") or {}).get("channel") or default_channel).strip() or default_channel
     return version, channel, render_img_cask(version, targets), ""
 

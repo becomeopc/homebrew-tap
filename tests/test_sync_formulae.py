@@ -406,7 +406,7 @@ class SyncFormulaeTests(unittest.TestCase):
         self.assertIn("on_linux do", img_rb)
         self.assertIn("on_arm do", img_rb)
         self.assertIn("on_intel do", img_rb)
-        self.assertIn("https://downloads.becomeopc.com/img/v0.5.0/img_darwin_arm64.tar.gz", img_rb)
+        self.assertIn("https://becomeopc.com/dl/img/v0.5.0/img_darwin_arm64.tar.gz", img_rb)
         self.assertIn(f'sha256 "{"1" * 64}"', img_rb)
         self.assertIn(f'sha256 "{"4" * 64}"', img_rb)
         self.assertNotIn("img-desktop", img_rb)
@@ -415,7 +415,7 @@ class SyncFormulaeTests(unittest.TestCase):
         tp_rb = (self.formula_dir / "trendpublish.rb").read_text(encoding="utf-8")
         self.assertIn('version "4.0.0-beta.5"', tp_rb)
         self.assertIn(
-            'url "https://downloads.becomeopc.com/trendpublish/v4.0.0-beta.5/trendpublish-4.0.0-beta.5.tgz"',
+            'url "https://becomeopc.com/dl/trendpublish/v4.0.0-beta.5/trendpublish-4.0.0-beta.5.tgz"',
             tp_rb,
         )
         self.assertIn(f'sha256 "{"e" * 64}"', tp_rb)
@@ -962,11 +962,11 @@ class SyncFormulaeTests(unittest.TestCase):
         self.assertEqual(version, "0.5.0")
         self.assertEqual(
             targets[("darwin", "arm64")][0],
-            "https://downloads.becomeopc.com/img/v0.5.0/img_darwin_arm64.tar.gz",
+            "https://becomeopc.com/dl/img/v0.5.0/img_darwin_arm64.tar.gz",
         )
         self.assertEqual(
             targets[("linux", "amd64")][0],
-            "https://downloads.becomeopc.com/img/v0.5.0/img_linux_amd64.tar.gz",
+            "https://becomeopc.com/dl/img/v0.5.0/img_linux_amd64.tar.gz",
         )
 
         # Missing darwin/amd64 must fail loudly rather than dropping Intel macOS
@@ -1074,7 +1074,7 @@ class SyncFormulaeTests(unittest.TestCase):
         self.assertIn('cask "shima" do', shima_rb)
         self.assertIn('version "0.4.1"', shima_rb)
         self.assertIn(f'sha256 "{"2" * 64}"', shima_rb)
-        self.assertIn('url "https://downloads.becomeopc.com/shima/v#{version}/Shima-macos-universal.zip"', shima_rb)
+        self.assertIn('url "https://becomeopc.com/dl/shima/v#{version}/Shima-macos-universal.zip"', shima_rb)
         self.assertIn("auto_updates true", shima_rb)
         self.assertIn("depends_on macos: :ventura", shima_rb)
         self.assertIn('app "Shima.app"', shima_rb)
@@ -1089,7 +1089,7 @@ class SyncFormulaeTests(unittest.TestCase):
         self.assertIn(f'sha256 arm:   "{"b" * 64}",', img_cask_rb)
         self.assertIn(f'intel: "{"e" * 64}"', img_cask_rb)
         self.assertIn(
-            'url "https://downloads.becomeopc.com/img/v#{version}/img-desktop_#{version}_macos_#{arch}.zip"',
+            'url "https://becomeopc.com/dl/img/v#{version}/img-desktop_#{version}_macos_#{arch}.zip"',
             img_cask_rb,
         )
         self.assertIn("auto_updates true", img_cask_rb)
@@ -1194,7 +1194,9 @@ class SyncFormulaeTests(unittest.TestCase):
             "artifacts": [a for a in IMG_DESKTOP_LATEST_FIXTURE["artifacts"] if "x86_64" not in a["filename"]],
         }
         with self.assertRaises(sf.SyncError) as ctx:
-            sf.select_macos_cask_targets(partial_img, product_label="img-cask", require_desktop_marker=True)
+            sf.select_macos_cask_targets(
+                partial_img, product_slug="img", product_label="img-cask", require_desktop_marker=True
+            )
         self.assertIn("incomplete macOS cask targets", str(ctx.exception))
 
         # 404 skips cleanly without creating Casks/
@@ -1253,6 +1255,36 @@ class SyncFormulaeTests(unittest.TestCase):
         tmp_rb = self.tmpdir / "fallback_img.rb"
         tmp_rb.write_text(rendered, encoding="utf-8")
         self.assert_valid_ruby(tmp_rb)
+
+    def test_platform_download_url_pins_version_and_validates_host(self):
+        # Mutable API download_url (`/latest/` or `/next/`) must be rewritten to immutable `/v<version>/`.
+        url = sf.build_platform_download_url(
+            {
+                "cdn_url": "https://downloads.becomeopc.com/trendpublish/v4.0.0-beta.6/trendpublish-bundle.tar.gz",
+                "download_url": "https://becomeopc.com/dl/trendpublish/next/trendpublish-bundle.tar.gz",
+            },
+            product_slug="trendpublish",
+            version="4.0.0-beta.6",
+            filename="trendpublish-bundle.tar.gz",
+            label="trendpublish",
+        )
+        self.assertEqual(
+            url,
+            "https://becomeopc.com/dl/trendpublish/v4.0.0-beta.6/trendpublish-bundle.tar.gz",
+        )
+
+        # Untrusted download_url host must be rejected.
+        with self.assertRaises(sf.SyncError):
+            sf.build_platform_download_url(
+                {
+                    "cdn_url": "https://downloads.becomeopc.com/img/v0.5.1/img_darwin_arm64.tar.gz",
+                    "download_url": "https://evil.example/dl/img/latest/img_darwin_arm64.tar.gz",
+                },
+                product_slug="img",
+                version="0.5.1",
+                filename="img_darwin_arm64.tar.gz",
+                label="img",
+            )
 
 
 if __name__ == "__main__":
