@@ -2,7 +2,7 @@ cask "shima" do
   version "0.4.1"
   sha256 "376c0aa397763b017fc52b4e003138673486aa3f169a12183a2c840ca8fcbd10"
 
-  url "https://downloads.becomeopc.com/shima/v#{version}/Shima-macos-universal.zip"
+  url "https://becomeopc.com/dl/shima/v#{version}/Shima-macos-universal.zip"
   name "Shima"
   desc "Menu-bar OTP and login-link extractor"
   homepage "https://becomeopc.com/shima"
