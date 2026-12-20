@@ -1,6 +1,6 @@
 cask "shima" do
-  version "0.4.1"
-  sha256 "376c0aa397763b017fc52b4e003138673486aa3f169a12183a2c840ca8fcbd10"
+  version "0.4.2"
+  sha256 "b6de20373970a4ee8d8917214e4947fe3e811dde290aefe1b5b1fd2d2661778c"
 
   url "https://becomeopc.com/dl/shima/v#{version}/Shima-macos-universal.zip"
   name "Shima"
